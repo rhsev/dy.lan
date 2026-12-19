@@ -131,6 +131,7 @@ plugins/
 │   ├── 60-weather-demo.rb.disabled
 │   ├── 65-monitor.rb
 │   ├── 66-probe.rb
+│   ├── 67-log.rb
 │   └── 99-chaos-test.rb.disabled   # rename to enable (see Testing)
 ├── custom/    # your private plugins: gitignored, deployed everywhere
 │   └── 56-my-stage.rb       # example: private Stage instance
@@ -452,9 +453,12 @@ Stage it returns only the fragment.
 ### Widget tiles (`type: widget`)
 
 A widget entry is not a button: it is a passive state tile. Scripts push their
-state to a Milan agent's widget inbox (`POST /widget/<target>`), and the
-instance shows all targets as a grid, with one `GET /<agent>/widgets` per refresh,
-no matter how many tiles. An instance that has tiles renders them as its home
+state to a widget inbox (`POST /widget/<target>`), either Dylan's own
+(`54-widgets.rb`, `lib/widgets.rb`) or the one of a Milan agent. The
+instance shows the targets of both as one grid, with one
+`GET /<agent>/widgets` per refresh, no matter how many tiles. For a target
+both inboxes know, the newer state wins. The agent's last answer is kept in
+`data/`, and the board is served from it while the agent does not answer. An instance that has tiles renders them as its home
 view and polls; the sidebar keeps only the real buttons.
 
 ```yaml
@@ -866,6 +870,7 @@ dy.lan/
 │   │   ├── 60-weather-demo.rb.disabled      # External API demo
 │   │   ├── 65-monitor.rb                    # Network-monitor display
 │   │   ├── 66-probe.rb                      # Polls the Milan agents
+│   │   ├── 67-log.rb                        # Shows the collectors' records
 │   │   └── 99-chaos-test.rb.disabled        # Misbehaves on purpose
 │   ├── custom/                     # Your private plugins (gitignored)
 │   └── local/                      # Plugins of one deployment (gitignored)
@@ -878,6 +883,8 @@ dy.lan/
 │
 ├── scripts/
 │   ├── monitor.sh                  # Monitor cron job
+│   ├── contact-log.rb              # Collector: door and window contacts
+│   ├── bandwidth.rb                # Collector: internet line
 │   ├── smoke.sh                    # Smoke tests for live instance
 │   └── start.sh                    # Container startup
 │

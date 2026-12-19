@@ -140,7 +140,7 @@ Each button is defined in YAML with a type:
 | `input`  | Text input → forwarded as a parameter |
 | `notes`  | Cheat-sheet browser (fetched from Milan, split-view) |
 | `jobs`   | Aggregated live job log across all Milan agents |
-| `widget` | Passive state tile, pushed by scripts to a Milan agent |
+| `widget` | Passive state tile, pushed by scripts to Dylan or to a Milan agent |
 | `panel`  | Switches the main area to a view: links, tiles, jobs, notes, frame, album |
 
 ```yaml
@@ -220,8 +220,47 @@ with anything else.
 writes from cron: a watch list of devices that should be up, and a sweep of
 everything answering on the LAN. The plugin only displays the file.
 
-Both answer with Markdown as `text/plain`, readable in a terminal and in
+`/log/<name>` (`67-log.rb`) shows the last lines of a record that a
+collector keeps under `data/log/`, newest first. Two collectors run from
+cron and are configured in `config/collect.yaml`. `scripts/contact-log.rb`
+asks a Shelly device every five minutes for a door or window contact it
+receives over Bluetooth and writes a line when the state changed. A contact
+that stays open can send ntfy messages, for example after 10 and after 30
+minutes.
+`scripts/bandwidth.rb` measures download and upload of the internet line
+against speed.cloudflare.com, twice a day and hourly while the line is
+slow, and pushes the result as a tile.
+
+All three answer with Markdown as `text/plain`, readable in a terminal and in
 Stage's output panel.
+
+### Widget inbox
+
+Dylan accepts board tiles itself (`54-widgets.rb`). A producer that does not
+live on a Mac, such as a script in the container or a device on the LAN,
+pushes to Dylan and no longer depends on a Mac being up.
+
+    curl -d "42 of 120 files" 'http://dy.lan/widget/copy?title=Backup&progress=35&ttl=600'
+
+| Request | Effect |
+|---|---|
+| `POST` or `PUT /widget/<target>` | Stores the state of the target. |
+| `DELETE /widget/<target>`, `/widget/<target>/clear` | Removes it. |
+| `GET /widgets` | Lists every stored state as JSON. |
+
+The body is the tile's text. `title`, `icon`, `color`, `ttl`, `sort`,
+`progress` and `urgent` are query parameters. A JSON object with the same
+fields works as well. This is the contract of Milan's inbox, so a producer
+changes only the address. States are files under `data/widgets/`.
+
+The board shows Dylan's tiles and those of the Milan agent as one list. For
+a target both know, the newer state wins. Dylan keeps the agent's last
+answer on disk. When the agent does not answer, the board shows that copy
+with a note, and the tiles grey out through their `ttl`.
+
+A push with `urgent` is announced once on arrival, to the ways named in
+`config/widgets.yaml`: a POST to a Milan agent (for a ticker on that Mac)
+and an ntfy topic.
 
 ---
 
