@@ -43,7 +43,7 @@ SUBNET="${SUBNET:-192.168.1}"
 REFERENCE_IP="${REFERENCE_IP:-$SUBNET.20}"
 
 # Base URL of the milan agent that acts as this monitor's vantage point on the
-# LAN — used for reachability probes and for pushing board tiles.
+# LAN — used for reachability probes.
 MILAN_URL="${MILAN_URL:-http://localhost:8080}"
 
 # Hosts whose headless LiveSync daemon this monitor watches: "name:base-url".
@@ -209,12 +209,15 @@ rm -f "$SWEEP_TMP" "$WATCH_OUT"
 # a red corpse carrying the last error message, while the watchdog keeps
 # requesting a restart of something that no longer exists.
 RESTART_UPTIME_H=24
-MILAN_WIDGET="$MILAN_URL/widget"
+# Tiles go to Dylan's own inbox, from inside the container. Until 2026-12-12
+# they went to the milan agent's inbox, and with it every tile of this monitor
+# depended on that Mac being up. The probes above still need the agent.
+WIDGET_URL="${WIDGET_URL:-http://localhost/widget}"
 
 push_tile() { # target title color icon text
   local target="$1" title="$2" color="$3" icon="$4" text="$5"
   curl -s -m 5 -X POST --data-binary "$text" \
-    "$MILAN_WIDGET/$target?title=$(echo "$title" | sed 's/ /%20/g')&icon=$icon&color=%23$color&ttl=1200" \
+    "$WIDGET_URL/$target?title=$(echo "$title" | sed 's/ /%20/g')&icon=$icon&color=%23$color&ttl=1200" \
     >/dev/null 2>&1 || true
 }
 
