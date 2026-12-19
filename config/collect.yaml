@@ -1,6 +1,7 @@
 # Values Dylan collects by itself, on a schedule (config/crontab).
 #
-# The repo copy carries example values. The deployed copy owns the real
+# The repo copy carries example values, and both collectors are off: no
+# contacts, and no `bandwidth` section. The deployed copy owns the real
 # devices and is not overwritten by a sync, as with config/milan.yaml.
 
 collect:
@@ -21,26 +22,28 @@ collect:
   # receives over Bluetooth (BTHome), asked every five minutes. One log per name, readable at /log/<name>.
   #   contact  id of the bthomesensor component that reports open (true) / closed
   #   device   id of the bthomedevice component (radio, battery, last heard)
-  contacts:
-    - name: "door"
-      host: "192.168.1.50"
-      contact: 201
-      device: 200
-      open: "offen"
-      closed: "zu"
-      # Messages while the contact stays open, each once per opening. Minutes
-      # count from the poll that first saw it open.
-      open_alerts:
-        - { after_min: 10, title: "Door offen" }
-        - { after_min: 30, title: "Door offen", priority: "high", tags: "warning" }
+  contacts: []
+  # Example:
+  #   - name: "door"
+  #     host: "192.168.1.50"
+  #     contact: 201
+  #     device: 200
+  #     open: "offen"
+  #     closed: "zu"
+  #     # Messages while the contact stays open, each once per opening. Minutes
+  #     # count from the poll that first saw it open.
+  #     open_alerts:
+  #       - { after_min: 10, title: "Door offen" }
+  #       - { after_min: 30, title: "Door offen", priority: "high", tags: "warning" }
 
   # scripts/bandwidth.rb — download and upload of the internet line, measured
   # against speed.cloudflare.com. Called hourly, measures every `every_h`
   # hours and every `retry_h` hours while the last result was below a minimum.
-  bandwidth:
-    target: "bandwidth"
-    title: "Bandbreite"
-    down_min: 200      # Mbit/s
-    up_min: 100
-    every_h: 12
-    retry_h: 1
+  # Without this section it measures only when called with --now.
+  # bandwidth:
+  #   target: "bandwidth"
+  #   title: "Bandbreite"
+  #   down_min: 200      # Mbit/s
+  #   up_min: 100
+  #   every_h: 12
+  #   retry_h: 1

@@ -29,6 +29,10 @@ DOWN_BYTES = 50_000_000  # per stream; the server refuses 100 MB
 UP_BYTES   = 25_000_000
 MAX_TIME   = 20          # seconds per transfer; a slow line is cut off here
 
+# Without a `bandwidth` section nothing is measured on schedule: a measurement
+# moves about 600 MB, and the cron line runs in every install.
+exit 0 unless Collect.config['bandwidth'] || ARGV.include?('--now')
+
 cfg = Collect.config['bandwidth'] || {}
 down_min = cfg.fetch('down_min', 200).to_f
 up_min   = cfg.fetch('up_min', 100).to_f
