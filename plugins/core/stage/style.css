@@ -85,6 +85,35 @@ aside::-webkit-scrollbar-thumb { background: var(--n3); border-radius: 2px; }
 
 .section { margin-bottom: 22px; }
 
+/* Two columns of buttons once the window is wide enough to give up another
+   210px to the sidebar and still show the board two tiles wide (430 + 702 +
+   panel padding). As on the board, each section is a multicol block of its
+   own: its buttons flow through both columns, and the sections stay one
+   below the other.
+
+   The title spans the columns. `column-span` is what the board avoids for
+   the sake of Firefox before 71; a browser that old does not get here, see
+   @supports.
+
+   Behind @supports for the board's sake: where the panel cannot be asked for
+   its width (Safari before 16), the board counts the sidebar as 220px wide. */
+@supports (container-type: inline-size) {
+  @media (min-width: 1200px) {
+    aside { width: 430px; }
+    .section {
+      -webkit-columns: 2; columns: 2;
+      -webkit-column-gap: 10px; column-gap: 10px;
+    }
+    .section-title {
+      -webkit-column-span: all; column-span: all;
+    }
+    .section .btn {
+      -webkit-column-break-inside: avoid;
+              break-inside: avoid;
+    }
+  }
+}
+
 .section-title {
   font-size: 10px; font-weight: 700;
   letter-spacing: 0.11em; text-transform: uppercase;
