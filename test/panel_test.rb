@@ -486,4 +486,68 @@ class PanelTest < Minitest::Test
     assert_includes html, 'data-target="garage"'
     assert_includes html, 'no earlier tiles kept'
   end
+
+  # ── JSON for other clients ─────────────────────────────────────────────
+
+  def read_json(response)
+    body = +''
+    while (chunk = response.body&.read)
+      body << chunk
+    end
+    JSON.parse(body)
+  end
+
+  def test_config_json_carries_buttons_and_agents
+    sections = [{ 'title' => 'Mac',
+                  'buttons' => [{ 'id' => 'up', 'type' => 'stream', 'url' => '/mini/stream/uptime' },
+                                { 'id' => 'rl', 'type' => 'action', 'url' => '/reload' }] }]
+    stg  = stage(sections, 'links' => [{ 'title' => 'Netz', 'items' => [] }])
+    resp = stg.send(:handle_config_json, FakeRequest.new({}))
+    data = read_json(resp)
+
+    assert_equal 200, resp.status
+    assert_includes resp.headers['content-type'], 'application/json'
+    assert_equal '/stage', data['prefix']
+    assert_equal Dylan::Milan.agents.keys.map(&:to_s).sort, data['agents'].keys.sort
+    up, rl = data['sections'][0]['buttons']
+    assert_equal({ 'agent' => 'mini', 'path' => '/stream/uptime' }, up['milan'])
+    refute rl.key?('milan'), 'a button on Dylan itself has no direct way'
+    assert_equal 'Netz', data['links'][0]['title']
+  end
+
+  def test_config_json_answers_304_for_its_etag
+    stg  = stage(tile_section)
+    etag = stg.send(:handle_config_json, FakeRequest.new({})).headers['etag']
+    resp = stg.send(:handle_config_json, FakeRequest.new({ 'if-none-match' => etag }))
+    assert_equal 304, resp.status
+  end
+
+  def test_board_json_matches_the_board
+    sections = tile_section + [{ 'title' => 'Sonstiges', 'discover' => true }]
+    @milan.respond(body: JSON.generate([widget('copy', text: 'ok', ttl: 1, updated_at: @now - 60),
+                                        widget('spontan', text: 'x')]))
+    data = read_json(stage(sections).send(:handle_board_json, FakeRequest.new({})))
+
+    assert_nil data['note']
+    assert_equal %w[Läuft Sonstiges], data['sections'].map { |s| s['title'] }
+    copy = data['sections'][0]['tiles'][0]
+    assert_equal 'Backup', copy['label']
+    assert copy['stale'], 'ttl ran out'
+    assert_equal 'spontan', data['sections'][1]['tiles'][0]['target']
+  end
+
+  def test_board_json_reports_the_kept_copy
+    stg = stage([{ 'title' => 'Alle', 'discover' => true }])
+    @milan.respond(error: Dylan::Milan::UnreachableError.new('mini', 'refused'))
+    data = read_json(stg.send(:handle_board_json, FakeRequest.new({})))
+    assert_includes data['note'], 'mini does not answer'
+  end
+
+  def test_board_json_answers_304_for_its_etag
+    stg  = stage(tile_section)
+    @milan.respond(body: JSON.generate([widget('copy', text: 'ok')]))
+    etag = stg.send(:handle_board_json, FakeRequest.new({})).headers['etag']
+    resp = stg.send(:handle_board_json, FakeRequest.new({ 'if-none-match' => etag }))
+    assert_equal 304, resp.status
+  end
 end

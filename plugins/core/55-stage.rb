@@ -17,6 +17,8 @@
 #   GET /stage/run/<id>     → SSE stream proxy
 #   GET /stage/notes/...    → Notes-Source via Milan
 #   GET /stage/album/<b>    → Album-Seite via Milan (iframe-Dokument)
+#   GET /stage/config.json  → buttons, links and Milan agents as JSON
+#   GET /stage/board.json   → the widget board as JSON (both inboxes merged)
 #
 # Panel-Renderer (type: panel, panel: links|widget|jobs|notes) rendern
 # serverseitig. action/stream/input bleiben JS-getrieben — sie sind keine
@@ -107,6 +109,10 @@ class StageBase < Dylan::Plugin
       Dylan::Response.error(410, 'Moved: the job check is now GET /jobs/check')
     when '/agents/status'
       Dylan::Response.json(Dylan::Milan.health_check)
+    when '/config.json'
+      handle_config_json(request)
+    when '/board.json'
+      handle_board_json(request)
     else
       handle_index
     end
@@ -441,6 +447,88 @@ class StageBase < Dylan::Plugin
     conditional_html(request, etag) { widget_note(note) + render_widget_board(widgets, host) }
   end
 
+  # ── JSON for clients other than the browser ──────────────────────────────
+  #
+  # A client that keeps its own copy (an app on the phone) fetches these two
+  # while Dylan answers and works from the copy while it does not. config.json
+  # therefore carries the Milan agents' addresses: with them a client can send
+  # a button that points at /<agent>/... straight to that agent.
+
+  def handle_config_json(request)
+    agents = Dylan::Milan.agents.to_h { |name, _| [name.to_s, Dylan::Milan.agent_urls(name)] }
+    etag   = json_etag('config', config_mtime.to_i, JSON.generate(agents))
+
+    conditional_json(request, etag) do
+      {
+        'title'    => stage_title,
+        'prefix'   => self.class.url_prefix,
+        'agents'   => agents,
+        'sections' => sections.map { |sec| sec.merge('buttons' => (sec['buttons'] || []).map { |b| button_json(b, agents) }) },
+        'links'    => config['links'] || []
+      }
+    end
+  end
+
+  # The button as the YAML has it, plus `milan` when its url names an agent:
+  # the agent and the path to ask it for directly.
+  def button_json(btn, agents)
+    _, agent, rest = btn['url'].to_s.split('/', 3)
+    return btn unless agent && agents.key?(agent)
+
+    btn.merge('milan' => { 'agent' => agent, 'path' => "/#{rest}" })
+  end
+
+  def handle_board_json(request)
+    remote, note = agent_widgets
+    widgets = merge_widgets(local_widgets, remote)
+    etag    = json_etag('board', widgets_etag(widgets, note))
+
+    conditional_json(request, etag) do
+      {
+        'note'     => note,
+        'sections' => widget_groups(widgets).map do |group|
+          { 'title' => group[:title], 'tiles' => group[:tiles].map { |btn, widget, target| tile_json(btn, widget, target) } }
+        end
+      }
+    end
+  end
+
+  # Text stays as pushed, ANSI colours included: the client decides how to
+  # show it. Label, icon and doc follow the same precedence as the HTML tile.
+  def tile_json(btn, widget, target)
+    widget ||= {}
+    {
+      'target'     => target,
+      'label'      => (btn['label'] || widget['title'] || target).to_s,
+      'icon'       => (btn['icon'] || widget['icon']).to_s,
+      'color'      => (widget['color'] || btn['color']).to_s,
+      'text'       => widget['text'].to_s,
+      'updated_at' => widget['updated_at']&.to_i,
+      'ttl'        => widget['ttl']&.to_i,
+      'progress'   => widget['progress']&.to_i,
+      'stale'      => stale?(widget),
+      'empty'      => widget.empty?,
+      'doc'        => btn['doc']
+    }.compact
+  end
+
+  def json_etag(*parts)
+    %("#{Digest::SHA256.hexdigest(parts.join('|'))[0, 16]}")
+  end
+
+  def conditional_json(request, etag)
+    inm = Array(request.headers['if-none-match']).flatten.join(',')
+    if !inm.empty? && (inm == '*' || inm.include?(etag))
+      return Async::HTTP::Protocol::Response[304, { 'etag' => etag }, []]
+    end
+
+    Async::HTTP::Protocol::Response[200,
+      { 'content-type'  => 'application/json; charset=UTF-8',
+        'etag'          => etag,
+        'cache-control' => 'no-cache' },
+      Protocol::HTTP::Body::Buffered.wrap(JSON.generate(yield))]
+  end
+
   def local_widgets
     defined?(Dylan::Widgets) ? Dylan::Widgets.all : []
   rescue StandardError => e
@@ -553,30 +641,41 @@ class StageBase < Dylan::Plugin
   # gleich breit, und der Umbruch in style.css gilt pro Sektion. Sektionen
   # ohne Kachel fallen weg, eine ohne `title` steht ohne Überschrift.
   def render_widget_board(widgets, host = nil)
-    by_target = widgets.each_with_object({}) { |w, acc| acc[w['target'].to_s] = w }
-    claimed   = all_buttons.select { |b| b['type'] == 'widget' }
-                           .map    { |b| (b['target'] || b['id']).to_s }
-
-    groups = sections.filter_map do |sec|
-      tiles = (sec['buttons'] || []).select { |b| b['type'] == 'widget' }.map do |btn|
-        target = (btn['target'] || btn['id']).to_s
-        render_widget_tile(btn, by_target[target], target, host)
-      end
-
-      if sec['discover']
-        tiles += (widgets.map { |w| w['target'].to_s } - claimed).map do |target|
-          render_widget_tile({}, by_target[target], target, host)
-        end
-      end
-      next if tiles.empty?
-
-      title = sec['title'].to_s.strip
+    groups = widget_groups(widgets).map do |group|
+      tiles = group[:tiles].map { |btn, widget, target| render_widget_tile(btn, widget, target, host) }
+      title = group[:title]
       head  = title.empty? ? '' : %(<h3 class="tile-section">#{CGI.escape_html(title)}</h3>)
       %(<section class="tile-group">#{head}<div class="tile-board">#{tiles.join}</div></section>)
     end
 
     return '<div class="tile-empty">Keine Kacheln.</div>' if groups.empty?
     groups.join
+  end
+
+  # The board's layout, shared by the HTML board and board.json: one entry per
+  # section that has tiles, each tile as [button, widget state, target]. A
+  # discovered tile has an empty button, a configured tile without a push has
+  # a nil state.
+  def widget_groups(widgets)
+    by_target = widgets.each_with_object({}) { |w, acc| acc[w['target'].to_s] = w }
+    claimed   = all_buttons.select { |b| b['type'] == 'widget' }
+                           .map    { |b| (b['target'] || b['id']).to_s }
+
+    sections.filter_map do |sec|
+      tiles = (sec['buttons'] || []).select { |b| b['type'] == 'widget' }.map do |btn|
+        target = (btn['target'] || btn['id']).to_s
+        [btn, by_target[target], target]
+      end
+
+      if sec['discover']
+        tiles += (widgets.map { |w| w['target'].to_s } - claimed).map do |target|
+          [{}, by_target[target], target]
+        end
+      end
+      next if tiles.empty?
+
+      { title: sec['title'].to_s.strip, tiles: tiles }
+    end
   end
 
   # A configured tile without data still gets drawn — an empty slot says
