@@ -39,6 +39,13 @@ rescue LoadError => e
   warn "[Stage] ANSI renderer unavailable (#{e.message}) — tiles render uncoloured"
 end
 
+# Same for the widget store: without it the board shows Milan's tiles only.
+begin
+  require_relative '../../lib/widgets' unless defined?(Dylan::Widgets)
+rescue LoadError => e
+  warn "[Stage] widget store unavailable (#{e.message}) — the board shows Milan's tiles only"
+end
+
 # ── Abstrakte Basis ──────────────────────────────────────────────────────────
 
 class StageBase < Dylan::Plugin
@@ -401,9 +408,14 @@ class StageBase < Dylan::Plugin
 
   # ── Widgets (type: widget) ─────────────────────────────────────────────────
   #
-  # Passive state tiles. Scripts push their state to Milan's widget inbox,
-  # the board shows it. One refresh is **one** request to Milan, no matter how
-  # many tiles — the mapping from target to tile happens here.
+  # Passive state tiles. Scripts push their state to a widget inbox, the board
+  # shows it. There are two inboxes and they stay two: Dylan's own
+  # (lib/widgets.rb, on this machine's disk) and the one of a Milan agent on a
+  # Mac, where the Mac's own producers and readers live. The board shows both
+  # as one list; for a target both know, the newer state wins.
+  #
+  # One refresh is **one** request to Milan, no matter how many tiles — the
+  # mapping from target to tile happens here.
   #
   # The response carries an ETag over the tile states, so the usual answer to a
   # poll is 304: no render, no transfer. Staleness is part of the ETag input,
@@ -414,14 +426,94 @@ class StageBase < Dylan::Plugin
     config['agent'] || notes_agent
   end
 
-  def handle_widgets(request, host = nil)
-    Dylan::Milan.rescued(widget_agent, label: 'Widgets') do
-      body    = Dylan::Milan.get!(widget_agent, '/widgets').body
-      widgets = JSON.parse(body.empty? ? '[]' : body)
-      widgets = [] unless widgets.is_a?(Array)
+  # The agent's answer has this long; the board polls every few seconds and a
+  # sleeping Mac does not refuse, it drops silently.
+  WIDGET_AGENT_TIMEOUT = 2
+  # After a failed attempt the agent is left alone for this long and the board
+  # is served from the kept copy, so a Mac that is off costs one wait per
+  # period instead of one per poll.
+  WIDGET_AGENT_RETRY = 20
 
-      conditional_html(request, widgets_etag(widgets)) { render_widget_board(widgets, host) }
+  def handle_widgets(request, host = nil)
+    remote, note = agent_widgets
+    widgets = merge_widgets(local_widgets, remote)
+    etag    = widgets_etag(widgets, note)
+    conditional_html(request, etag) { widget_note(note) + render_widget_board(widgets, host) }
+  end
+
+  def local_widgets
+    defined?(Dylan::Widgets) ? Dylan::Widgets.all : []
+  rescue StandardError => e
+    warn "[Stage] widget store: #{e.message}"
+    []
+  end
+
+  # Milan's tiles, and a note when they are not fresh from the agent. Every
+  # good answer is kept on disk; when the agent does not answer, the board
+  # shows that copy and the tiles grey out through their own ttl — "silent
+  # since" is the better report than an error page. Without a copy there is
+  # nothing to show but the note.
+  def agent_widgets
+    agent = widget_agent
+    return [[], nil] if agent.to_s.empty?
+
+    if @widget_agent_down && Time.now - @widget_agent_down < WIDGET_AGENT_RETRY
+      return kept_widgets(agent)
     end
+
+    body = within(WIDGET_AGENT_TIMEOUT) { Dylan::Milan.get!(agent, '/widgets').body }
+    list = JSON.parse(body.empty? ? '[]' : body)
+    list = [] unless list.is_a?(Array)
+    @widget_agent_down = nil
+    keep_widgets(agent, body)
+    [list, nil]
+  rescue Dylan::Milan::UnknownAgentError
+    [[], "Widget agent not configured: #{agent}"]
+  rescue Dylan::Milan::UnreachableError, Dylan::Milan::ErrorResponse, Async::TimeoutError, JSON::ParserError
+    @widget_agent_down = Time.now
+    kept_widgets(agent)
+  end
+
+  def widget_cache_path(agent)
+    dir = defined?(Dylan::Widgets) ? File.dirname(Dylan::Widgets.dir) : File.join(__dir__, '..', '..', 'data')
+    File.join(dir, "widgets-#{agent.to_s.gsub(/[^\w-]/, '_')}.cache.json")
+  end
+
+  # Written only when the answer changed: the usual poll finds the same states.
+  def keep_widgets(agent, body)
+    return if body == @widget_kept_body
+
+    path = widget_cache_path(agent)
+    File.write("#{path}.tmp", body)
+    File.rename("#{path}.tmp", path)
+    @widget_kept_body = body
+  rescue SystemCallError => e
+    warn "[Stage] widget cache: #{e.message}"
+  end
+
+  def kept_widgets(agent)
+    path = widget_cache_path(agent)
+    list = JSON.parse(File.read(path, encoding: 'UTF-8'))
+    list = [] unless list.is_a?(Array)
+    [list, "#{agent} does not answer · its tiles as of #{File.mtime(path).strftime('%d.%m. %H:%M')}"]
+  rescue SystemCallError, JSON::ParserError
+    [[], "#{agent} does not answer · no earlier tiles kept"]
+  end
+
+  # One list from both inboxes. For a target both know, the newer state wins;
+  # the order is the one each inbox would give on its own.
+  def merge_widgets(local, remote)
+    by_target = {}
+    (remote + local).each do |widget|
+      target = widget['target'].to_s
+      known  = by_target[target]
+      by_target[target] = widget if known.nil? || widget['updated_at'].to_i >= known['updated_at'].to_i
+    end
+    by_target.values.sort_by { |w| [w['sort'].to_i, w['target'].to_s] }
+  end
+
+  def widget_note(note)
+    note ? %(<div class="tile-note">#{CGI.escape_html(note)}</div>) : ''
   end
 
   # Die mtime dieser Datei, einmal beim Laden gelesen. Ruby-Code greift
@@ -437,11 +529,11 @@ class StageBase < Dylan::Plugin
   # 304 und der Browser zeigt die alte Kachelfassung weiter — nach dem Umbau
   # auf das flache Board (29.08.) kamen so die alten Sektionsüberschriften
   # zurück.
-  def widgets_etag(widgets)
+  def widgets_etag(widgets, note = nil)
     material = widgets.map do |widget|
       [widget['target'], widget['updated_at'], stale?(widget) ? 1 : 0].join(':')
     end
-    digest = [RENDERER_MTIME, config_mtime.to_i, *material].join('|')
+    digest = [RENDERER_MTIME, config_mtime.to_i, note.to_s, *material].join('|')
     %("#{Digest::SHA256.hexdigest(digest)[0, 16]}")
   end
 
@@ -452,7 +544,7 @@ class StageBase < Dylan::Plugin
   end
 
   # Sections keep their order from the YAML; `discover: true` appends every
-  # target Milan knows that no configured tile claims — that saves maintaining
+  # target an inbox knows that no configured tile claims — that saves maintaining
   # the YAML for throwaway targets.
   #
   # Jede Sektion ist ein eigener Spaltenblock, ihr Titel steht als

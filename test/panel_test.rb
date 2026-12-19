@@ -15,6 +15,8 @@ require_relative '../lib/static_assets'
 require_relative '../lib/milan'
 require_relative '../lib/milan_double'
 require_relative '../lib/ansi'
+require_relative '../lib/widgets'
+require 'tmpdir'
 require_relative '../plugins/core/55-stage'
 
 # Stage-Instanz mit Config aus dem Test statt aus einer YAML-Datei.
@@ -37,10 +39,15 @@ class PanelTest < Minitest::Test
   def setup
     @now   = Time.now.to_i
     @milan = Dylan::MilanDouble.use
+    # Dylan's own inbox and the kept copy of Milan's answer live under here.
+    @data  = Dir.mktmpdir('dylan-panel')
+    Dylan::Widgets.dir = File.join(@data, 'widgets')
   end
 
   def teardown
     Dylan::MilanDouble.reset
+    Dylan::Widgets.dir = nil
+    FileUtils.remove_entry(@data)
   end
 
   def stage(sections, extra = {})
@@ -429,5 +436,54 @@ class PanelTest < Minitest::Test
 
     second = stg.send(:handle_panel, 'links', FakeRequest.new({ 'if-none-match' => etag }))
     assert_equal 304, second.status
+  end
+  # ── Two inboxes, one board ────────────────────────────────────────────────
+
+  def test_board_shows_dylans_own_tiles_next_to_milans
+    Dylan::Widgets.store('garage', { 'text' => 'zu' })
+    sections = [{ 'title' => 'Alle', 'discover' => true }]
+    _, _, html = get_widgets(stage(sections), [widget('copy', text: 'archive.zip')])
+    assert_includes html, 'data-target="garage"'
+    assert_includes html, 'data-target="copy"'
+  end
+
+  def test_newer_state_wins_when_both_inboxes_know_a_target
+    Dylan::Widgets.store('door', { 'text' => 'from dylan' }, now: @now)
+    sections = [{ 'title' => 'Alle', 'discover' => true }]
+    _, _, html = get_widgets(stage(sections), [widget('door', text: 'from milan', updated_at: @now - 60)])
+    assert_includes html, 'from dylan'
+    refute_includes html, 'from milan'
+
+    _, _, html = get_widgets(stage(sections), [widget('door', text: 'from milan', updated_at: @now + 60)])
+    assert_includes html, 'from milan'
+  end
+
+  def test_silent_agent_is_served_from_the_kept_copy
+    sections = [{ 'title' => 'Alle', 'discover' => true }]
+    stg = stage(sections)
+    get_widgets(stg, [widget('copy', text: 'archive.zip', ttl: 60)])
+
+    @milan.respond(error: Dylan::Milan::UnreachableError.new('mini', 'refused'))
+    response = stg.send(:handle_widgets, FakeRequest.new({}), nil)
+    html = response.body.read
+    assert_equal 200, response.status
+    assert_includes html, 'archive.zip'
+    assert_includes html, 'mini does not answer'
+  end
+
+  def test_silent_agent_is_not_asked_again_at_once
+    stg = stage([{ 'title' => 'Alle', 'discover' => true }])
+    @milan.respond(error: Dylan::Milan::UnreachableError.new('mini', 'refused'))
+    2.times { stg.send(:handle_widgets, FakeRequest.new({}), nil) }
+    assert_equal 1, @milan.calls.size
+  end
+
+  def test_silent_agent_without_a_copy_still_shows_dylans_tiles
+    Dylan::Widgets.store('garage', { 'text' => 'zu' })
+    stg = stage([{ 'title' => 'Alle', 'discover' => true }])
+    @milan.respond(error: Dylan::Milan::UnreachableError.new('mini', 'refused'))
+    html = stg.send(:handle_widgets, FakeRequest.new({}), nil).body.read
+    assert_includes html, 'data-target="garage"'
+    assert_includes html, 'no earlier tiles kept'
   end
 end

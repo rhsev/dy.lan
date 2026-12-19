@@ -1,0 +1,9 @@
+# Widget inbox (plugins/core/54-widgets.rb).
+#
+# The repo copy carries example values; the deployed copy owns the real ones.
+
+widgets:
+  # Where a push with `urgent` is announced, once, on arrival. Both optional.
+  urgent:
+    # ticker: { agent: "mini", path: "/ticker" }
+    # ntfy:   { url: "https://ntfy.example.org", topic: "board" }

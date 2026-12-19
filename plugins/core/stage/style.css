@@ -420,6 +420,7 @@ body.no-sidebar .menu-toggle { display: none; }
 .tile.stale .tile-bar-fill { background: var(--n3); }
 .tile.empty .tile-text     { color: var(--n3); }
 .tile-empty { color: var(--n4); font-size: 13px; }
+.tile-note { color: var(--n4); font-size: 12px; margin-bottom: 14px; }
 
 /* ANSI (lib/ansi.rb) */
 .ansi-bold { font-weight: 700; }
