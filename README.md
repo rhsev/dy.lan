@@ -163,6 +163,14 @@ Private instances live in `plugins/custom/`. Self-hosted Monaspace font
 (OFL), MDI icon support, mobile drawer layout, agent health badges,
 multi-step workflows via `MILAN_PROMPT`.
 
+Two routes give the stage to clients other than the browser.
+`GET /stage/config.json` returns the sections, buttons and links from
+`stage.yaml` and the addresses of the Milan agents. A button whose URL starts
+with an agent's name also carries `milan` with the agent and the path, so a
+client can call that agent directly when Dylan does not answer.
+`GET /stage/board.json` returns the tiles as the board shows them, from both
+inboxes. Both answer a repeated request with 304 while nothing has changed.
+
 ---
 
 ## Companion: Milan
